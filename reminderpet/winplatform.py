@@ -8,6 +8,8 @@ from pathlib import Path
 
 from PySide6.QtNetwork import QLocalSocket
 
+from .constants import APP_NAME
+
 
 ERROR_ALREADY_EXISTS = 183
 
@@ -22,7 +24,7 @@ def acquire_instance_mutex():
     create_mutex.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
     create_mutex.restype = wintypes.HANDLE
     ctypes.set_last_error(0)
-    handle = create_mutex(None, True, r"Local\WilsonDogSelfHelp")
+    handle = create_mutex(None, True, f"Local\\{APP_NAME}")
     error_code = ctypes.get_last_error()
     if not handle:
         raise ctypes.WinError(error_code)
@@ -34,9 +36,9 @@ def acquire_instance_mutex():
 
 
 def instance_channel_name() -> str:
-    """Per-user name a second launch uses to ask the running Wilson to show itself."""
+    """Per-user name a second launch uses to ask the running app to show itself."""
     user = "".join(ch for ch in (Path.home().name or "user") if ch.isalnum())
-    return f"WilsonDogSelfHelp-{user}"
+    return f"{APP_NAME}-{user}"
 
 
 def ask_running_instance_to_show() -> bool:

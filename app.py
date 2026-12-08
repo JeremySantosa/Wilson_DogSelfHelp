@@ -1,4 +1,4 @@
-"""Start Wilson: python app.py (or the packaged WilsonDogSelfHelp.exe)."""
+"""Start ReminderPet: python app.py (or the packaged ReminderPet.exe)."""
 from __future__ import annotations
 
 import sys
@@ -6,8 +6,9 @@ import sys
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from wilson.pet_widget import PetWidget
-from wilson.winplatform import (
+from reminderpet.constants import APP_NAME
+from reminderpet.pet_widget import PetWidget
+from reminderpet.winplatform import (
     acquire_instance_mutex,
     ask_running_instance_to_show,
     instance_channel_name,
@@ -18,17 +19,18 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     # Tool windows should remain open when a child dialog closes.
     app.setQuitOnLastWindowClosed(False)
-    app.setOrganizationName("WilsonDogSelfHelp")
-    app.setApplicationName("Wilson")
+    # Together these decide the settings folder: %APPDATA%\ReminderPet\ReminderPet.
+    app.setOrganizationName(APP_NAME)
+    app.setApplicationName(APP_NAME)
 
     instance_mutex = acquire_instance_mutex()
     if instance_mutex is None:
-        # Wilson may just be hidden in the tray: ask it to come back instead of complaining.
+        # ReminderPet may just be hidden in the tray: ask it to come back instead of complaining.
         if ask_running_instance_to_show():
             sys.exit(0)
         notice = QMessageBox()
-        notice.setWindowTitle("Wilson is already running")
-        notice.setText("Only one copy of Wilson can run at a time.")
+        notice.setWindowTitle(f"{APP_NAME} is already running")
+        notice.setText(f"Only one copy of {APP_NAME} can run at a time.")
         notice.setStyleSheet("""
             QMessageBox { background: #fffaf0; color: #332d27; }
             QMessageBox QLabel { background: transparent; color: #332d27; }

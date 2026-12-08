@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import sys
 
+from .constants import APP_NAME, DEFAULT_DOG_NAME, LEGACY_APP_ID
+
 
 class SettingsMixin:
     """Saving the Settings page choices, including Windows startup. Mixed into PetWidget."""
 
     def save_name(self) -> None:
-        self.state["name"] = self.name_input.text().strip() or "Wilson"
+        self.state["name"] = self.name_input.text().strip() or DEFAULT_DOG_NAME
         self.name_input.setText(self.state["name"])
         self.refresh_view()
         self.refresh_tray()
@@ -50,17 +52,21 @@ class SettingsMixin:
             with winreg.CreateKeyEx(
                 winreg.HKEY_CURRENT_USER, run_key, 0, winreg.KEY_SET_VALUE
             ) as key:
+                # The entry from before the rename points at the old exe; drop it.
+                stale = [LEGACY_APP_ID]
                 if self.state.get("start_with_windows", True):
                     winreg.SetValueEx(
                         key,
-                        "WilsonDogSelfHelp",
+                        APP_NAME,
                         0,
                         winreg.REG_SZ,
                         f'"{sys.executable}"',
                     )
                 else:
+                    stale.append(APP_NAME)
+                for name in stale:
                     try:
-                        winreg.DeleteValue(key, "WilsonDogSelfHelp")
+                        winreg.DeleteValue(key, name)
                     except FileNotFoundError:
                         pass
         except OSError:

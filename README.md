@@ -1,9 +1,9 @@
 # Author
 Jeremy William Santosa
 
-# Wilson_DogSelfHelp
+# ReminderPet
 
-Wilson is a self-care Windows widget that gamifies completion of user-set tasks into a pet caring experience.
+ReminderPet is a self-care Windows widget that gamifies completion of user-set tasks into a pet caring experience. Your dog is called Wilson until you rename it in Settings.
 
 ## Run on Windows
 
@@ -30,15 +30,17 @@ Build the windowed, one-folder app (the existing `.build-venv` must have the pac
 .\build.ps1
 ```
 
-The builder does not install packages or use the system temporary directory. Build intermediates, PyInstaller's cache, and the log stay under this repository's `build\` folder. The executable and its support files are created under `dist\WilsonDogSelfHelp\`; keep that whole folder together. This one-folder build avoids PyInstaller's one-file runtime extraction to a temporary folder. Run the executable once to enable launch when you sign in to Windows. The packaged app has a **Start Wilson when I sign into Windows** setting you can turn off. Running `app.py` during development does not change startup settings.
+The builder does not install packages or use the system temporary directory. Build intermediates, PyInstaller's cache, and the log stay under this repository's `build\` folder. The executable and its support files are created under `dist\ReminderPet\`; keep that whole folder together. This one-folder build avoids PyInstaller's one-file runtime extraction to a temporary folder. Run the executable once to enable launch when you sign in to Windows. The packaged app has a **Auto-start with Windows** setting you can turn off. Running `app.py` during development does not change startup settings.
 
 Close the running executable before rebuilding. Persistent build intermediates and the PyInstaller log stay under `build\`; the detailed log is `build\pyinstaller-output.log`.
 
-Wilson uses a per-user Windows startup entry and a Windows mutex for single-instance behavior. It doesn't create a lock file.
+ReminderPet uses a per-user Windows startup entry and a Windows mutex for single-instance behavior. It doesn't create a lock file.
+
+ReminderPet used to be called Wilson (WilsonDogSelfHelp). On its first run it copies your tasks and settings over from the old Wilson settings folder, and it replaces the old Windows startup entry with its own.
 
 ## Code layout
 
-`app.py` only starts Wilson. The app lives in the `wilson/` folder:
+`app.py` only starts ReminderPet. The app lives in the `reminderpet/` folder:
 
 | File | What it holds |
 | --- | --- |
@@ -73,8 +75,8 @@ Wilson uses a per-user Windows startup entry and a Windows mutex for single-inst
 - Resize the widget by dragging its bottom-right corner; the size is remembered. Make it wider than it is tall and it switches to a landscape layout, with the dog and mood in a column beside the tasks.
 - Remove a task with the red ✕ next to it, or edit it with ✎. Editing loads the task into the form above the list; change anything and press **Save**, or **Cancel**. Changing only the name keeps the task's current deadline.
 - After completing, removing or editing a task, an **Undo** bar appears for a few seconds (Ctrl+Z also works).
-- Wilson sits in the system tray and sends Windows notifications when a task is about to be due and when it becomes overdue. Choose how early (or turn them off) under **Settings → Task reminders**. Click the tray icon or a notification to bring Wilson back.
-- Closing the widget with × only hides it: Wilson keeps running in the system tray (like Discord), so reminders and the mood clock continue. Bring it back by clicking the tray icon or launching Wilson again. To exit completely, right-click the tray icon and choose **Quit Wilson**.
+- ReminderPet sits in the system tray and sends Windows notifications when a task is about to be due and when it becomes overdue. Choose how early (or turn them off) under **Settings → Task reminders**. Click the tray icon or a notification to bring it back.
+- Closing the widget with × only hides it: ReminderPet keeps running in the system tray (like Discord), so reminders and the mood clock continue. Bring it back by clicking the tray icon or launching ReminderPet again. To exit completely, right-click the tray icon and choose **Quit ReminderPet**.
 - Minimize the widget down to its title bar with the – button, and expand it again with +.
 - Switch between light and dark mode with the ☾ / ☀ button.
 - Settings, tasks, time limits, and mood are saved locally. Task completion, task countdowns, and mood reset each new day.

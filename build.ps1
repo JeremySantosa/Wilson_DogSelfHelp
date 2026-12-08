@@ -10,11 +10,16 @@ $specPath = Join-Path $buildRoot "spec"
 $configPath = Join-Path $buildRoot "pyinstaller-config"
 $buildLog = Join-Path $buildRoot "pyinstaller-output.log"
 $distPath = Join-Path $projectRoot "dist"
-$outputFolder = Join-Path $distPath "WilsonDogSelfHelp"
-$outputExe = Join-Path $outputFolder "WilsonDogSelfHelp.exe"
+$appName = "ReminderPet"
+# The app was called WilsonDogSelfHelp before; its startup entry is replaced below.
+$legacyAppName = "WilsonDogSelfHelp"
+$outputFolder = Join-Path $distPath $appName
+$outputExe = Join-Path $outputFolder "$appName.exe"
 
-if (Get-Process -Name "WilsonDogSelfHelp" -ErrorAction SilentlyContinue) {
-    throw "Close WilsonDogSelfHelp.exe before rebuilding, then run this script again."
+foreach ($processName in $appName, $legacyAppName) {
+    if (Get-Process -Name $processName -ErrorAction SilentlyContinue) {
+        throw "Close $processName.exe (right-click its tray icon and choose Quit) before rebuilding, then run this script again."
+    }
 }
 if (-not (Test-Path -LiteralPath $pythonExe)) {
     throw "Build Python is missing. Create .build-venv in this folder and install requirements-build.txt."
@@ -37,7 +42,7 @@ $previousErrorActionPreference = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
 try {
     & $pythonExe -m PyInstaller --noconfirm --onedir --windowed `
-        --name WilsonDogSelfHelp --distpath $distPath `
+        --name $appName --distpath $distPath `
         --workpath $workPath --specpath $specPath `
         $appScript 2>&1 | Tee-Object -FilePath $buildLog
     $pyinstallerExitCode = $LASTEXITCODE
@@ -60,21 +65,31 @@ if (-not (Test-Path -LiteralPath $outputExe)) {
     throw "PyInstaller completed, but the expected executable wasn't created at $outputExe."
 }
 
-$oldSingleFileExe = Join-Path $distPath "WilsonDogSelfHelp.exe"
+$oldSingleFileExe = Join-Path $distPath "$legacyAppName.exe"
 if (Test-Path -LiteralPath $oldSingleFileExe) {
     Remove-Item -LiteralPath $oldSingleFileExe -Force
 }
 
+# If the app starts with Windows (under either name), point startup at the new build.
 $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
-$currentStartup = (Get-ItemProperty -Path $runKey -Name "WilsonDogSelfHelp" -ErrorAction SilentlyContinue).WilsonDogSelfHelp
-if ($currentStartup) {
+$startupEntries = Get-ItemProperty -Path $runKey -ErrorAction SilentlyContinue
+$hasStartup = $startupEntries -and (
+    $startupEntries.PSObject.Properties.Name -contains $appName -or
+    $startupEntries.PSObject.Properties.Name -contains $legacyAppName
+)
+if ($hasStartup) {
     try {
-        Set-ItemProperty -Path $runKey -Name "WilsonDogSelfHelp" -Value ('"' + $outputExe + '"')
+        Set-ItemProperty -Path $runKey -Name $appName -Value ('"' + $outputExe + '"')
+        Remove-ItemProperty -Path $runKey -Name $legacyAppName -ErrorAction SilentlyContinue
     } catch {
         Write-Warning "The app was built, but Windows startup couldn't be updated. Run the new executable once to refresh it."
     }
 }
 
 Write-Host "Built: $outputExe"
-Write-Host "Keep all files in dist\WilsonDogSelfHelp together."
+Write-Host "Keep all files in dist\$appName together."
+$legacyFolder = Join-Path $distPath $legacyAppName
+if (Test-Path -LiteralPath $legacyFolder) {
+    Write-Host "The old build in dist\$legacyAppName is no longer used; you can delete it."
+}
 Write-Host "All configured build paths are inside $projectRoot."

@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import uuid
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from .constants import (
+    DEFAULT_DOG_NAME,
     DEFAULT_HEIGHT,
     DEFAULT_REMINDER_MINUTES,
     DEFAULT_TASK_MINUTES,
@@ -15,6 +18,8 @@ from .constants import (
     KIND_DATE,
     KIND_TIME,
     KIND_WEEKLY,
+    LEGACY_APP_ID,
+    LEGACY_APP_NAME,
     MOOD_DECAY_PER_HOUR,
     REMINDER_OPTIONS,
     SCHEDULED_KINDS,
@@ -31,7 +36,7 @@ class StorageMixin:
     @staticmethod
     def default_state() -> dict:
         return {
-            "name": "Wilson",
+            "name": DEFAULT_DOG_NAME,
             "temperament": "Kind",
             "dog_style": "\U0001F436",
             "tasks": [],
@@ -48,7 +53,24 @@ class StorageMixin:
             ),
         }
 
+    def legacy_state_path(self) -> Path:
+        """Where the app saved its state before it was renamed from Wilson.
+        The settings folder is <AppData>/<organisation>/<application>/."""
+        app_data_root = self.state_path.parent.parent.parent
+        return app_data_root / LEGACY_APP_ID / LEGACY_APP_NAME / "state.json"
+
+    def adopt_legacy_state(self) -> None:
+        """On the first run after the rename, copy the old tasks and settings over."""
+        legacy = self.legacy_state_path()
+        if self.state_path.exists() or not legacy.is_file():
+            return
+        try:
+            shutil.copy2(legacy, self.state_path)
+        except OSError:
+            pass
+
     def load_state(self) -> dict:
+        self.adopt_legacy_state()
         state = self.default_state()
         try:
             saved = json.loads(self.state_path.read_text(encoding="utf-8"))
@@ -60,7 +82,7 @@ class StorageMixin:
         if state.get("temperament") not in TEMPERAMENT_MESSAGES:
             state["temperament"] = "Kind"
         if not isinstance(state.get("name"), str) or not state["name"].strip():
-            state["name"] = "Wilson"
+            state["name"] = DEFAULT_DOG_NAME
         if state.get("dog_style") not in {
             "\U0001F436", "\U0001F415", "\U0001F429", "\U0001F9AE"
         }:

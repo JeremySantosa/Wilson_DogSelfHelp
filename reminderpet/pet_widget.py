@@ -1,4 +1,4 @@
-"""The Wilson window: builds the layout and ties the mixins together."""
+"""The ReminderPet window: builds the layout and ties the mixins together."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
 )
 
 from .constants import (
+    APP_NAME,
+    DEFAULT_DOG_NAME,
     LANDSCAPE_RATIO,
     MIN_WIDTH,
     QWIDGETSIZE_MAX,
@@ -53,7 +55,7 @@ class PetWidget(
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("Wilson")
+        self.setWindowTitle(APP_NAME)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -367,7 +369,7 @@ class PetWidget(
             self.size_save_timer.start()
 
     def quit_app(self) -> None:
-        """Really exit (tray menu → Quit Wilson). The × button only hides to the tray."""
+        """Really exit (tray menu → Quit ReminderPet). The × button only hides to the tray."""
         self._quitting = True
         self.close()
 
@@ -378,18 +380,18 @@ class PetWidget(
     def closeEvent(self, event) -> None:
         self.save_before_exit()
         if not self._quitting and self.tray is not None and self.tray.isVisible():
-            # Like Discord: closing the window keeps Wilson running in the tray,
+            # Like Discord: closing the window keeps ReminderPet running in the tray,
             # so reminders and the mood clock carry on.
             event.ignore()
             self._hidden_for_fullscreen = False
             self.hide()
             if not self._tray_hint_shown:
                 self._tray_hint_shown = True
-                name = self.state["name"].strip() or "Wilson"
+                name = self.state["name"].strip() or DEFAULT_DOG_NAME
                 self.tray.showMessage(
                     f"{name} is still here",
-                    "Wilson keeps running in the system tray. Click the icon to bring "
-                    "it back, or right-click it and choose Quit Wilson to exit.",
+                    f"{APP_NAME} keeps running in the system tray. Click the icon to bring "
+                    f"it back, or right-click it and choose Quit {APP_NAME} to exit.",
                     self.app_icon,
                     6000,
                 )

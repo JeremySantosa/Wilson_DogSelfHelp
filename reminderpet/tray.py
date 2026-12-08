@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
-from .constants import REMINDER_MESSAGES, REMINDER_OFF
+from .constants import APP_NAME, DEFAULT_DOG_NAME, REMINDER_MESSAGES, REMINDER_OFF
 from .deadlines import task_due
 from .theme import emoji_icon
 
@@ -22,7 +22,7 @@ class TrayMixin:
         menu = QMenu(self)
         self.tray_show_action = menu.addAction("Show", self.show_from_tray)
         menu.addSeparator()
-        menu.addAction("Quit Wilson", self.quit_app)
+        menu.addAction(f"Quit {APP_NAME}", self.quit_app)
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self.on_tray_activated)
         self.tray.messageClicked.connect(self.show_from_tray)
@@ -34,7 +34,7 @@ class TrayMixin:
         self.setWindowIcon(self.app_icon)
         if self.tray is None:
             return
-        name = self.state["name"].strip() or "Wilson"
+        name = self.state["name"].strip() or DEFAULT_DOG_NAME
         self.tray.setIcon(self.app_icon)
         self.tray.setToolTip(name)
         self.tray_show_action.setText(f"Show {name}")
@@ -102,7 +102,7 @@ class TrayMixin:
         body = template.format(
             task=task_text, verb="is" if len(names) == 1 else "are", lead=lead_text
         )
-        heading = self.state["name"].strip() or "Wilson"
+        heading = self.state["name"].strip() or DEFAULT_DOG_NAME
         if self.tray is not None and QSystemTrayIcon.supportsMessages():
             self.tray.showMessage(heading, body, self.app_icon, 10_000)
         else:
