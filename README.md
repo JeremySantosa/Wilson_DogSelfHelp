@@ -50,7 +50,10 @@ Wilson uses a per-user Windows startup entry and a Windows mutex for single-inst
 - The dog's mood slowly fades during the day. Finishing tasks raises it; finishing all tasks sets it to 100% until the next day.
 - Open **Settings** (below the task list) to choose the dog's name, temperament, and icon, and the Windows sign-in startup option.
 - Resize the widget by dragging its bottom-right corner; the size is remembered. Make it wider than it is tall and it switches to a landscape layout, with the dog and mood in a column beside the tasks.
-- Remove a task with the red ✕ next to it.
+- Remove a task with the red ✕ next to it, or edit it with ✎. Editing loads the task into the form above the list; change anything and press **Save**, or **Cancel**. Changing only the name keeps the task's current deadline.
+- After completing, removing or editing a task, an **Undo** bar appears for a few seconds (Ctrl+Z also works).
+- Wilson sits in the system tray and sends Windows notifications when a task is about to be due and when it becomes overdue. Choose how early (or turn them off) under **Settings → Task reminders**. Click the tray icon or a notification to bring Wilson back.
+- Closing the widget with × only hides it: Wilson keeps running in the system tray (like Discord), so reminders and the mood clock continue. Bring it back by clicking the tray icon or launching Wilson again. To exit completely, right-click the tray icon and choose **Quit Wilson**.
 - Minimize the widget down to its title bar with the – button, and expand it again with +.
 - Switch between light and dark mode with the ☾ / ☀ button.
 - Settings, tasks, time limits, and mood are saved locally. Task completion, task countdowns, and mood reset each new day.

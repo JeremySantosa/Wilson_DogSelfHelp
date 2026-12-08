@@ -1,6 +1,7 @@
 #The app itself
 from __future__ import annotations
 
+import copy
 import html
 import ctypes
 import json
@@ -12,7 +13,10 @@ from pathlib import Path
 from ctypes import wintypes
 
 from PySide6.QtCore import QDate, QDateTime, QStandardPaths, QTime, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QTextCharFormat
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtGui import (
+    QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap, QShortcut, QTextCharFormat,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
@@ -25,6 +29,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -33,6 +38,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
+    QSystemTrayIcon,
     QTimeEdit,
     QToolButton,
     QVBoxLayout,
@@ -62,6 +68,20 @@ TASK_KINDS = (KIND_COUNTDOWN, KIND_TIME, KIND_DATE, KIND_WEEKLY)
 SCHEDULED_KINDS = (KIND_DATE, KIND_WEEKLY)
 WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
+# Reminder choices in Settings: minutes before the due time to send a heads-up.
+# Every option except "Off" also sends a notification once a task becomes overdue.
+REMINDER_OFF = -1
+REMINDER_OPTIONS = (
+    (REMINDER_OFF, "Off"),
+    (0, "Only when overdue"),
+    (5, "5 min before"),
+    (15, "15 min before"),
+    (30, "30 min before"),
+    (60, "1 hour before"),
+)
+DEFAULT_REMINDER_MINUTES = 15
+UNDO_SECONDS = 8
+
 
 def acquire_instance_mutex():
     """Return a held Windows mutex, or None if another instance owns it."""
@@ -82,6 +102,25 @@ def acquire_instance_mutex():
         kernel32.CloseHandle(handle)
         return None
     return kernel32, handle
+
+
+def instance_channel_name() -> str:
+    """Per-user name a second launch uses to ask the running Wilson to show itself."""
+    user = "".join(ch for ch in (Path.home().name or "user") if ch.isalnum())
+    return f"WilsonDogSelfHelp-{user}"
+
+
+def ask_running_instance_to_show() -> bool:
+    socket = QLocalSocket()
+    socket.connectToServer(instance_channel_name())
+    if not socket.waitForConnected(1000):
+        return False
+    socket.write(b"show")
+    socket.flush()
+    socket.waitForBytesWritten(1000)
+    socket.disconnectFromServer()
+    return True
+
 
 LANDSCAPE_RATIO = 1.2  # Wider than this (width / height) switches to the side-by-side layout.
 QWIDGETSIZE_MAX = 16777215
@@ -144,6 +183,32 @@ TEMPERAMENT_MESSAGES = {
         "done": "Fine, that was pretty impressive.",
     },
 }
+
+# Notification wording, in the dog's voice. {task} is a task name (or a short list),
+# {verb} is "is"/"are", {lead} is e.g. "15 minutes".
+REMINDER_MESSAGES = {
+    "Kind": {
+        "soon": "Gentle reminder: {task} {verb} due in {lead}.",
+        "overdue": "{task} {verb} overdue. That's okay, you can still do it.",
+    },
+    "Sassy": {
+        "soon": "Tick tock. {task} {verb} due in {lead}.",
+        "overdue": "{task} {verb} overdue. Just saying.",
+    },
+}
+
+
+def emoji_icon(emoji: str) -> QIcon:
+    """Draw the dog emoji into an icon for the tray and notifications."""
+    pixmap = QPixmap(64, 64)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    font = QFont("Segoe UI Emoji")
+    font.setPixelSize(52)
+    painter.setFont(font)
+    painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, emoji)
+    painter.end()
+    return QIcon(pixmap)
 
 # Colour palettes for the light and dark themes.
 THEMES = {
@@ -218,6 +283,16 @@ def build_stylesheet(p: dict) -> str:
         QPushButton#removeButton {{ background: {p['secondary']}; color: {p['overdue']};
                                    font-weight: 700; padding: 7px 0; }}
         QPushButton#removeButton:hover {{ background: {p['border']}; }}
+        QPushButton#iconButton {{ background: {p['secondary']}; color: {p['secondary_text']};
+                                 padding: 5px 0; font-family: "Segoe UI Symbol";
+                                 font-size: 15px; }}
+        QPushButton#iconButton:hover {{ background: {p['border']}; }}
+        QFrame#undoBar {{ background: {p['input']}; border: 1px solid {p['border']};
+                         border-radius: 10px; }}
+        QMenu {{ background: {p['input']}; color: {p['text']};
+                border: 1px solid {p['popup_border']}; padding: 4px; }}
+        QMenu::item {{ padding: 6px 18px; border-radius: 6px; }}
+        QMenu::item:selected {{ background: {p['accent']}; color: {p['accent_text']}; }}
         QMessageBox {{ background: {p['card']}; color: {p['text']}; }}
         QMessageBox QLabel {{ background: transparent; color: {p['text']}; }}
         QMessageBox QPushButton {{ background: {p['accent']}; color: {p['accent_text']};
@@ -361,6 +436,7 @@ class DragBar(QWidget):
 
 class TaskRow(QFrame):
     complete_requested = Signal(str)
+    edit_requested = Signal(str)
     remove_requested = Signal(str)
 
     def __init__(
@@ -403,6 +479,15 @@ class TaskRow(QFrame):
             lambda _checked=False: self.complete_requested.emit(self.task_id)
         )
         row.addWidget(self.complete_button)
+
+        edit_button = QPushButton("✎")
+        edit_button.setObjectName("iconButton")
+        edit_button.setToolTip("Edit task")
+        edit_button.setFixedWidth(30)
+        edit_button.clicked.connect(
+            lambda _checked=False: self.edit_requested.emit(self.task_id)
+        )
+        row.addWidget(edit_button)
 
         remove_button = QPushButton("✕")
         remove_button.setObjectName("removeButton")
@@ -448,6 +533,11 @@ class PetWidget(QWidget):
         self.setMinimumWidth(MIN_WIDTH)
         # True while the code (not the user) is resizing the window.
         self._fitting = False
+        # The id of the task loaded into the form for editing, or None when adding.
+        self.editing_id: str | None = None
+        # What the tasks and mood looked like before the last complete/remove/edit.
+        self.undo_snapshot: dict | None = None
+        self.tray: QSystemTrayIcon | None = None
         # Saving the size is debounced so dragging the grip doesn't hammer the disk.
         self.size_save_timer = QTimer(self)
         self.size_save_timer.setSingleShot(True)
@@ -550,6 +640,29 @@ class PetWidget(QWidget):
         right_layout.addWidget(self.feedback)
         self.confirm_dialog = None
 
+        # Shown for a few seconds after completing, removing or editing a task.
+        self.undo_bar = QFrame()
+        self.undo_bar.setObjectName("undoBar")
+        undo_layout = QHBoxLayout(self.undo_bar)
+        undo_layout.setContentsMargins(10, 4, 4, 4)
+        self.undo_label = QLabel()
+        self.undo_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.undo_label.setWordWrap(True)
+        undo_layout.addWidget(self.undo_label, 1)
+        undo_button = QPushButton("Undo")
+        undo_button.setObjectName("secondaryButton")
+        undo_button.setToolTip("Undo (Ctrl+Z)")
+        undo_button.clicked.connect(self.undo_last)
+        undo_layout.addWidget(undo_button)
+        self.undo_bar.setVisible(False)
+        right_layout.addWidget(self.undo_bar)
+        self.undo_timer = QTimer(self)
+        self.undo_timer.setSingleShot(True)
+        self.undo_timer.setInterval(UNDO_SECONDS * 1000)
+        self.undo_timer.timeout.connect(self.clear_undo)
+        undo_shortcut = QShortcut(QKeySequence(QKeySequence.StandardKey.Undo), self)
+        undo_shortcut.activated.connect(self.undo_last)
+
         body_layout.addWidget(self.top_panel)
         body_layout.addWidget(self.right_panel, 1)
         self.apply_orientation()
@@ -579,6 +692,111 @@ class PetWidget(QWidget):
         self.fullscreen_timer = QTimer(self)
         self.fullscreen_timer.timeout.connect(self.check_fullscreen)
         self.fullscreen_timer.start(1000)
+
+        # Tray icon: sends due/overdue notifications and can bring the widget back.
+        # Closing the window only hides it to the tray; Quit in the tray menu exits.
+        self._quitting = False
+        self._tray_hint_shown = False
+        self.setup_tray()
+        self.reminder_timer = QTimer(self)
+        self.reminder_timer.timeout.connect(self.check_reminders)
+        self.reminder_timer.start(15_000)
+        QTimer.singleShot(2000, self.check_reminders)
+
+    def setup_tray(self) -> None:
+        self.app_icon = emoji_icon(self.state["dog_style"])
+        self.setWindowIcon(self.app_icon)
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self.tray = QSystemTrayIcon(self.app_icon, self)
+        menu = QMenu(self)
+        self.tray_show_action = menu.addAction("Show", self.show_from_tray)
+        menu.addSeparator()
+        menu.addAction("Quit Wilson", self.quit_app)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self.on_tray_activated)
+        self.tray.messageClicked.connect(self.show_from_tray)
+        self.refresh_tray()
+        self.tray.show()
+
+    def refresh_tray(self) -> None:
+        self.app_icon = emoji_icon(self.state["dog_style"])
+        self.setWindowIcon(self.app_icon)
+        if self.tray is None:
+            return
+        name = self.state["name"].strip() or "Wilson"
+        self.tray.setIcon(self.app_icon)
+        self.tray.setToolTip(name)
+        self.tray_show_action.setText(f"Show {name}")
+
+    def on_tray_activated(self, reason) -> None:
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self.show_from_tray()
+
+    def show_from_tray(self) -> None:
+        self._hidden_for_fullscreen = False
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def check_reminders(self) -> None:
+        """Notify once when a task enters its reminder window, and once when it's overdue."""
+        lead = self.state["reminder_minutes"]
+        if lead == REMINDER_OFF:
+            return
+        now = datetime.now()
+        window = timedelta(minutes=lead)
+        soon, overdue = [], []
+        changed = False
+        for task in self.state["tasks"]:
+            due = task_due(task)
+            if due is None or task.get("done"):
+                continue
+            # A new due time (new task, edit, or daily reset) starts a fresh set of alerts.
+            if task.get("alerted_due") != task["due_at"]:
+                task["alerted_due"] = task["due_at"]
+                task["alerted"] = []
+                # Already inside the window when first seen (e.g. a 5-minute countdown):
+                # skip the heads-up rather than firing it the moment the task is added.
+                if lead and due - now <= window:
+                    task["alerted"].append("soon")
+                changed = True
+            sent = task.setdefault("alerted", [])
+            if due <= now:
+                if "overdue" not in sent:
+                    sent.append("overdue")
+                    overdue.append(task)
+                    changed = True
+            elif lead and due - now <= window and "soon" not in sent:
+                sent.append("soon")
+                soon.append(task)
+                changed = True
+        if overdue:
+            self.notify(overdue, "overdue")
+        if soon:
+            self.notify(soon, "soon")
+        if changed:
+            self.save_state()
+
+    def notify(self, tasks: list[dict], stage: str) -> None:
+        names = [f"“{task['title']}”" for task in tasks]
+        if len(names) == 1:
+            task_text = names[0]
+        elif len(names) == 2:
+            task_text = f"{names[0]} and {names[1]}"
+        else:
+            task_text = f"{names[0]}, {names[1]} and {len(names) - 2} more"
+        lead = self.state["reminder_minutes"]
+        lead_text = "1 hour" if lead == 60 else f"{lead} minutes"
+        template = REMINDER_MESSAGES[self.state["temperament"]][stage]
+        body = template.format(
+            task=task_text, verb="is" if len(names) == 1 else "are", lead=lead_text
+        )
+        heading = self.state["name"].strip() or "Wilson"
+        if self.tray is not None and QSystemTrayIcon.supportsMessages():
+            self.tray.showMessage(heading, body, self.app_icon, 10_000)
+        else:
+            self.feedback.setText(body)
 
     def check_fullscreen(self) -> None:
         fullscreen = foreground_is_fullscreen(int(self.winId()))
@@ -611,7 +829,9 @@ class PetWidget(QWidget):
         page_layout.setContentsMargins(0, 0, 0, 0)
         page_layout.setSpacing(9)
 
-        page_layout.addWidget(self.section_label("Today's tasks"))
+        # Reads "Edit task" while a task is loaded into the form.
+        self.tasks_heading = self.section_label("Today's tasks")
+        page_layout.addWidget(self.tasks_heading)
         self.task_input = QLineEdit()
         self.task_input.setPlaceholderText("What do you want to do?")
         self.task_input.returnPressed.connect(self.add_task)
@@ -679,9 +899,15 @@ class PetWidget(QWidget):
         self.deadline_inputs.addWidget(self.due_date_input)
 
         add_row.addWidget(self.deadline_inputs, 1)
-        add_button = QPushButton("Add")
-        add_button.clicked.connect(self.add_task)
-        add_row.addWidget(add_button)
+        # "Add" doubles as "Save" while editing; Cancel only shows then.
+        self.add_button = QPushButton("Add")
+        self.add_button.clicked.connect(self.add_task)
+        add_row.addWidget(self.add_button)
+        self.cancel_edit_button = QPushButton("Cancel")
+        self.cancel_edit_button.setObjectName("secondaryButton")
+        self.cancel_edit_button.clicked.connect(self.end_edit)
+        self.cancel_edit_button.setVisible(False)
+        add_row.addWidget(self.cancel_edit_button)
         page_layout.addLayout(add_row)
         self.kind_buttons.button(0).setChecked(True)
 
@@ -799,6 +1025,18 @@ class PetWidget(QWidget):
         self.dog_style.currentIndexChanged.connect(self.save_dog_style)
         page_layout.addWidget(self.dog_style)
 
+        page_layout.addWidget(self.field_label("Task reminders"))
+        self.reminder_choice = QComboBox()
+        for minutes, label in REMINDER_OPTIONS:
+            self.reminder_choice.addItem(label, minutes)
+        self.reminder_choice.setToolTip(
+            "Windows notifications before a task is due, and when it becomes overdue."
+        )
+        reminder_index = self.reminder_choice.findData(self.state["reminder_minutes"])
+        self.reminder_choice.setCurrentIndex(max(reminder_index, 0))
+        self.reminder_choice.currentIndexChanged.connect(self.save_reminder_setting)
+        page_layout.addWidget(self.reminder_choice)
+
         self.startup_toggle = QCheckBox("Auto-start with Windows")
         self.startup_toggle.setVisible(self.is_packaged_windows())
         self.startup_toggle.setChecked(bool(self.state.get("start_with_windows", True)))
@@ -871,6 +1109,7 @@ class PetWidget(QWidget):
             "theme": "light",
             "collapsed": False,
             "size": [DEFAULT_WIDTH, DEFAULT_HEIGHT],
+            "reminder_minutes": DEFAULT_REMINDER_MINUTES,
             "start_with_windows": bool(
                 sys.platform == "win32" and getattr(sys, "frozen", False)
             ),
@@ -902,6 +1141,8 @@ class PetWidget(QWidget):
             and all(isinstance(value, int) and value > 0 for value in size)
         ):
             state["size"] = [DEFAULT_WIDTH, DEFAULT_HEIGHT]
+        if state.get("reminder_minutes") not in {minutes for minutes, _label in REMINDER_OPTIONS}:
+            state["reminder_minutes"] = DEFAULT_REMINDER_MINUTES
         if not isinstance(state.get("tasks"), list):
             state["tasks"] = []
         state["tasks"] = [
@@ -1022,6 +1263,9 @@ class PetWidget(QWidget):
         self.state["mood_frozen"] = False
         self.state["mood_updated_at"] = now.isoformat()
         self.save_state()
+        if hasattr(self, "undo_bar"):
+            # Undoing back past a new day would bring yesterday's state back.
+            self.clear_undo()
         if hasattr(self, "task_rows"):
             self.render_tasks()
 
@@ -1082,6 +1326,7 @@ class PetWidget(QWidget):
         can_complete = task.get("kind") != KIND_WEEKLY or self.is_today_task(task)
         row = TaskRow(task, parent, can_complete)
         row.complete_requested.connect(self.confirm_task)
+        row.edit_requested.connect(self.begin_edit)
         row.remove_requested.connect(self.remove_task)
         return row
 
@@ -1195,41 +1440,86 @@ class PetWidget(QWidget):
                 if row is not None:
                     row.update_time_left(task)
 
-    def add_task(self) -> None:
+    def find_task(self, task_id: str | None) -> dict | None:
+        return next((task for task in self.state["tasks"] if task["id"] == task_id), None)
+
+    def form_fields(self) -> dict | None:
+        """Read the add/edit form into task fields, or None (with feedback) if it's incomplete."""
         title = self.task_input.text().strip()
         if not title:
             self.task_input.setFocus()
-            return
-
+            return None
         kind = self.selected_kind()
-        now = datetime.now()
-        task = {
-            "id": str(uuid.uuid4()),
+        fields = {
             "title": title,
             "kind": kind,
             "duration_minutes": self.duration_input.value(),
-            "done": False,
         }
-        if kind == KIND_TIME:
-            task["end_time"] = self.end_time_input.time().toString("HH:mm")
-            due = next_occurrence(task["end_time"], now)
-        elif kind == KIND_DATE:
-            due = self.due_date_input.dateTime().toPython().replace(second=0, microsecond=0)
-            if due <= now:
-                self.feedback.setText("Pick a due time that hasn't passed yet.")
-                return
-        elif kind == KIND_WEEKLY:
-            weekdays = self.selected_weekdays()
-            if not weekdays:
+        if kind in (KIND_TIME, KIND_WEEKLY):
+            fields["end_time"] = self.end_time_input.time().toString("HH:mm")
+        if kind == KIND_WEEKLY:
+            fields["weekdays"] = self.selected_weekdays()
+            if not fields["weekdays"]:
                 self.feedback.setText("Pick at least one day for a weekly task.")
-                return
-            task["weekdays"] = weekdays
-            task["end_time"] = self.end_time_input.time().toString("HH:mm")
-            due = next_weekly_due(weekdays, task["end_time"], now)
-        else:
-            due = now + timedelta(minutes=task["duration_minutes"])
+                return None
+        if kind == KIND_DATE:
+            fields["picked_due"] = (
+                self.due_date_input.dateTime().toPython().replace(second=0, microsecond=0)
+            )
+        return fields
+
+    def compute_due(self, fields: dict, existing: dict | None, now: datetime) -> datetime | None:
+        """Work out the due time for a new or edited task. Editing only the title
+        keeps the current deadline; None (with feedback) means the time is invalid."""
+        kind = fields["kind"]
+        if kind == KIND_DATE:
+            picked = fields["picked_due"]
+            unchanged = existing is not None and existing["kind"] == KIND_DATE \
+                and task_due(existing) == picked
+            if picked <= now and not unchanged:
+                self.feedback.setText("Pick a due time that hasn't passed yet.")
+                return None
+            return picked
+
+        timing_keys = {
+            KIND_COUNTDOWN: ("duration_minutes",),
+            KIND_TIME: ("end_time",),
+            KIND_WEEKLY: ("end_time", "weekdays"),
+        }[kind]
+        if existing is not None and existing["kind"] == kind and all(
+            existing.get(key) == fields.get(key) for key in timing_keys
+        ):
+            return task_due(existing)
+        if kind == KIND_COUNTDOWN:
+            if existing is not None and existing["kind"] == KIND_COUNTDOWN:
+                # Changing a countdown's length keeps its original start time.
+                started = task_due(existing) - timedelta(minutes=existing["duration_minutes"])
+                return started + timedelta(minutes=fields["duration_minutes"])
+            return now + timedelta(minutes=fields["duration_minutes"])
+        if kind == KIND_TIME:
+            return next_occurrence(fields["end_time"], now)
+        return next_weekly_due(fields["weekdays"], fields["end_time"], now)
+
+    def add_task(self) -> None:
+        """Add a new task, or save the task being edited (the form's button does both)."""
+        fields = self.form_fields()
+        if fields is None:
+            return
+        now = datetime.now()
+        if self.editing_id is not None:
+            self.save_edit(fields, now)
+            return
+
+        due = self.compute_due(fields, None, now)
+        if due is None:
+            return
+        fields.pop("picked_due", None)
+        kind = fields["kind"]
+        task = {"id": str(uuid.uuid4()), **fields, "done": False}
         task["due_at"] = due.isoformat(timespec="seconds")
 
+        # An old undo would wipe out this new task, so it's no longer offered.
+        self.clear_undo()
         self.update_mood()
         self.state["tasks"].append(task)
         if self.is_today_task(task):
@@ -1245,6 +1535,113 @@ class PetWidget(QWidget):
                 self.feedback.setText(f"Added to your calendar for {day}.")
             QTimer.singleShot(4000, self.feedback.clear)
         self.task_input.clear()
+        self.render_tasks()
+        self.refresh_view()
+        self.save_state()
+
+    def begin_edit(self, task_id: str) -> None:
+        """Load a task into the add form so it can be changed and saved."""
+        task = self.find_task(task_id)
+        if task is None:
+            return
+        self.editing_id = task_id
+        self.show_page(TASKS_PAGE)
+        self.tasks_heading.setText("Edit task")
+        self.task_input.setText(task["title"])
+        self.kind_buttons.button(TASK_KINDS.index(task["kind"])).setChecked(True)
+        self.duration_input.setValue(task["duration_minutes"])
+        if task.get("end_time"):
+            self.end_time_input.setTime(QTime.fromString(task["end_time"], "HH:mm"))
+        for day, button in enumerate(self.weekday_buttons):
+            button.setChecked(day in task.get("weekdays", []))
+        if task["kind"] == KIND_DATE:
+            due = task_due(task)
+            picked = QDateTime(QDate(due.year, due.month, due.day), QTime(due.hour, due.minute))
+            # An overdue dated task can keep its date; otherwise only future times are allowed.
+            self.due_date_input.setMinimumDateTime(min(picked, QDateTime.currentDateTime()))
+            self.due_date_input.setDateTime(picked)
+        self.add_button.setText("Save")
+        self.cancel_edit_button.setVisible(True)
+        self.feedback.clear()
+        self.task_input.setFocus()
+        self.task_input.selectAll()
+
+    def end_edit(self) -> None:
+        """Leave edit mode and reset the form for adding."""
+        self.editing_id = None
+        self.tasks_heading.setText("Today's tasks")
+        self.add_button.setText("Add")
+        self.cancel_edit_button.setVisible(False)
+        self.task_input.clear()
+        self.reset_due_date_input()
+
+    def save_edit(self, fields: dict, now: datetime) -> None:
+        task = self.find_task(self.editing_id)
+        if task is None:
+            self.feedback.setText("That task no longer exists.")
+            self.end_edit()
+            return
+        due = self.compute_due(fields, task, now)
+        if due is None:
+            return
+        fields.pop("picked_due", None)
+
+        snapshot = self.take_snapshot()
+        self.update_mood()
+        task.update(fields)
+        # Drop settings that belonged to the task's old type.
+        if task["kind"] not in (KIND_TIME, KIND_WEEKLY):
+            task.pop("end_time", None)
+        if task["kind"] != KIND_WEEKLY:
+            task.pop("weekdays", None)
+        task["due_at"] = due.isoformat(timespec="seconds")
+        self.settle_mood_freeze()
+        self.end_edit()
+        self.offer_undo(f"Updated “{task['title']}”.", snapshot)
+        self.render_tasks()
+        self.refresh_view()
+        self.save_state()
+
+    def settle_mood_freeze(self) -> None:
+        """Mood stays at 100% while all of today's tasks are done, and resumes otherwise."""
+        today = self.today_tasks()
+        if today and all(task.get("done") for task in today):
+            self.state["mood"] = 100.0
+            self.state["mood_frozen"] = True
+        elif self.state.get("mood_frozen"):
+            self.state["mood_frozen"] = False
+            self.state["mood_updated_at"] = datetime.now().isoformat()
+
+    def take_snapshot(self) -> dict:
+        return {
+            "tasks": copy.deepcopy(self.state["tasks"]),
+            "mood": self.state["mood"],
+            "mood_frozen": self.state.get("mood_frozen", False),
+            "mood_updated_at": self.state["mood_updated_at"],
+        }
+
+    def offer_undo(self, message: str, snapshot: dict) -> None:
+        self.undo_snapshot = snapshot
+        self.feedback.clear()
+        self.undo_label.setText(message)
+        self.undo_bar.setVisible(True)
+        self.undo_timer.start()
+
+    def clear_undo(self) -> None:
+        self.undo_snapshot = None
+        self.undo_timer.stop()
+        self.undo_bar.setVisible(False)
+
+    def undo_last(self) -> None:
+        if self.undo_snapshot is None:
+            return
+        self.state.update(self.undo_snapshot)
+        self.clear_undo()
+        # The task being edited may have changed or vanished, so leave edit mode.
+        if self.editing_id is not None:
+            self.end_edit()
+        self.feedback.setText("Undone.")
+        QTimer.singleShot(3000, self.feedback.clear)
         self.render_tasks()
         self.refresh_view()
         self.save_state()
@@ -1320,6 +1717,7 @@ class PetWidget(QWidget):
         if not task or task.get("done"):
             return
 
+        snapshot = self.take_snapshot()
         self.update_mood()
         task["done"] = True
         today = self.today_tasks()
@@ -1329,21 +1727,24 @@ class PetWidget(QWidget):
             self.state["mood"] = 100.0
             self.state["mood_frozen"] = True
 
-        self.feedback.setText("Good job!")
+        self.offer_undo(f"Good job! “{task['title']}” is done.", snapshot)
         self.render_tasks()
         self.refresh_view()
         self.save_state()
-        QTimer.singleShot(3000, self.feedback.clear)
 
     def remove_task(self, task_id: str) -> None:
+        task = self.find_task(task_id)
+        if task is None:
+            return
+        snapshot = self.take_snapshot()
+        if task_id == self.editing_id:
+            self.end_edit()
         self.update_mood()
         self.state["tasks"] = [
-            task for task in self.state["tasks"] if task["id"] != task_id
+            item for item in self.state["tasks"] if item["id"] != task_id
         ]
-        today = self.today_tasks()
-        if today and all(task.get("done") for task in today):
-            self.state["mood"] = 100.0
-            self.state["mood_frozen"] = True
+        self.settle_mood_freeze()
+        self.offer_undo(f"Removed “{task['title']}”.", snapshot)
         self.render_tasks()
         self.refresh_view()
         self.save_state()
@@ -1352,7 +1753,13 @@ class PetWidget(QWidget):
         self.state["name"] = self.name_input.text().strip() or "Wilson"
         self.name_input.setText(self.state["name"])
         self.refresh_view()
+        self.refresh_tray()
         self.save_state()
+
+    def save_reminder_setting(self) -> None:
+        self.state["reminder_minutes"] = self.reminder_choice.currentData()
+        self.save_state()
+        self.check_reminders()
 
     def save_temperament(self, temperament: str) -> None:
         self.state["temperament"] = temperament
@@ -1362,6 +1769,7 @@ class PetWidget(QWidget):
     def save_dog_style(self) -> None:
         self.state["dog_style"] = self.dog_style.currentData()
         self.refresh_view()
+        self.refresh_tray()
         self.save_state()
 
     def toggle_theme(self) -> None:
@@ -1482,11 +1890,38 @@ class PetWidget(QWidget):
                 "Windows couldn't update the sign-in startup setting."
             )
 
-    def closeEvent(self, event) -> None:
+    def quit_app(self) -> None:
+        """Really exit (tray menu → Quit Wilson). The × button only hides to the tray."""
+        self._quitting = True
+        self.close()
+
+    def save_before_exit(self) -> None:
         self.update_mood()
         self.save_state()
+
+    def closeEvent(self, event) -> None:
+        self.save_before_exit()
+        if not self._quitting and self.tray is not None and self.tray.isVisible():
+            # Like Discord: closing the window keeps Wilson running in the tray,
+            # so reminders and the mood clock carry on.
+            event.ignore()
+            self._hidden_for_fullscreen = False
+            self.hide()
+            if not self._tray_hint_shown:
+                self._tray_hint_shown = True
+                name = self.state["name"].strip() or "Wilson"
+                self.tray.showMessage(
+                    f"{name} is still here",
+                    "Wilson keeps running in the system tray. Click the icon to bring "
+                    "it back, or right-click it and choose Quit Wilson to exit.",
+                    self.app_icon,
+                    6000,
+                )
+            return
         super().closeEvent(event)
         if event.isAccepted():
+            if self.tray is not None:
+                self.tray.hide()  # otherwise a ghost icon lingers in the tray
             QApplication.quit()
 
 
@@ -1499,6 +1934,9 @@ if __name__ == "__main__":
 
     instance_mutex = acquire_instance_mutex()
     if instance_mutex is None:
+        # Wilson may just be hidden in the tray: ask it to come back instead of complaining.
+        if ask_running_instance_to_show():
+            sys.exit(0)
         notice = QMessageBox()
         notice.setWindowTitle("Wilson is already running")
         notice.setText("Only one copy of Wilson can run at a time.")
@@ -1514,4 +1952,18 @@ if __name__ == "__main__":
     widget = PetWidget()
     widget.move(80, 100)
     widget.show()
+
+    # A second launch (e.g. double-clicking the exe again) brings this window back.
+    instance_server = QLocalServer()
+    QLocalServer.removeServer(instance_channel_name())
+    instance_server.listen(instance_channel_name())
+
+    def on_second_launch() -> None:
+        while instance_server.hasPendingConnections():
+            instance_server.nextPendingConnection().deleteLater()
+        widget.show_from_tray()
+
+    instance_server.newConnection.connect(on_second_launch)
+    # Windows shutdown / sign-out ends the app without pressing ×; save first.
+    app.aboutToQuit.connect(widget.save_before_exit)
     sys.exit(app.exec())
