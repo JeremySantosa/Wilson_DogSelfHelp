@@ -36,6 +36,27 @@ Close the running executable before rebuilding. Persistent build intermediates a
 
 Wilson uses a per-user Windows startup entry and a Windows mutex for single-instance behavior. It doesn't create a lock file.
 
+## Code layout
+
+`app.py` only starts Wilson. The app lives in the `wilson/` folder:
+
+| File | What it holds |
+| --- | --- |
+| `pet_widget.py` | The main window: layout, theme, sizing, landscape/portrait, closing to the tray |
+| `pages.py` | Builds the Tasks, Calendar and Settings pages |
+| `task_actions.py` | Adding, editing, completing and removing tasks, and Undo |
+| `task_views.py` | Draws the task list and the calendar's day view |
+| `storage.py` | Loading and saving `state.json`, the daily reset, and mood |
+| `tray.py` | Tray icon and due/overdue notifications |
+| `settings.py` | Saving Settings choices, including Windows startup |
+| `deadlines.py` | Due-time maths and "how long is left" text |
+| `widgets.py` | The draggable title bar and the task row |
+| `theme.py` | Light/dark colours and the stylesheet |
+| `constants.py` | Task kinds, sizes, reminder options, the dog's lines |
+| `winplatform.py` | Windows helpers: single instance, fullscreen detection |
+
+`PetWidget` combines one class from each of `pages.py`, `task_actions.py`, `task_views.py`, `storage.py`, `tray.py` and `settings.py`, so a method can still call any other with `self.`. `build.ps1` needs no changes: PyInstaller follows the imports from `app.py` and bundles the whole folder.
+
 ## Prototype features
 
 - Add your own tasks and choose how each one's deadline works:
